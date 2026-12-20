@@ -26,3 +26,40 @@ Sur les firmwares récents (VIDAA OS 9+) cette installation peut être bloquée 
 
 ## Playlist protégée par CORS
 Si le serveur de la playlist refuse l'accès depuis un navigateur, renseigner un proxy CORS dans l'écran « Playlist ».
+
+## Serveur local pour la TV (recommandé)
+`server.js` sert l'app en HTTP et ajoute un proxy de flux : plus de blocage CORS ni http/https. L'app détecte le proxy automatiquement.
+**Ne pas exposer ce serveur sur Internet** (proxy ouvert) — réseau local uniquement.
+
+### Docker
+```
+docker build -t iptv-app .
+docker run -d --restart unless-stopped -p 8787:8787 --name iptv-app iptv-app
+```
+
+### LXC / Debian sans Docker
+```
+apt install -y nodejs git
+git clone https://github.com/Nial-Techcom/IPTV-app /opt/iptv-app
+cat > /etc/systemd/system/iptv-app.service <<'EOF'
+[Unit]
+Description=IPTV app
+After=network.target
+[Service]
+WorkingDirectory=/opt/iptv-app
+ExecStart=/usr/bin/node server.js
+Restart=always
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl enable --now iptv-app
+```
+
+### Enregistrer sur la TV (`hisense://debug`)
+Remplacer `<ip>` par l'IP du serveur :
+- App Name : `IPTV`
+- Thumbnail : `http://<ip>:8787/thumbnail.png`
+- IconSmall : `http://<ip>:8787/icon-256.png`
+- IconLarge : `http://<ip>:8787/icon-512.png`
+- App Url : `http://<ip>:8787/`
+- Resolution : `1080`

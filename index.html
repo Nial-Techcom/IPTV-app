@@ -84,7 +84,7 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 var $=function(id){return document.getElementById(id)};
 var v=$('v');
 var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0};
-var ROW=72;
+var ROW=72,SP='';
 var MPEGTS='https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.min.js';
 
 function store(k,val){try{if(val===undefined)return localStorage.getItem(k);localStorage.setItem(k,val)}catch(e){return null}}
@@ -128,6 +128,7 @@ function fetchText(u){
 }
 function getText(url){
   var u2=(location.protocol==='https:'&&/^http:/i.test(url))?url.replace(/^http:/i,'https:'):url;
+  if(SP)return fetchText(SP+encodeURIComponent(url));
   var p=fetchText(u2);
   if(S.proxy)p=p.catch(function(){return fetchText(S.proxy+encodeURIComponent(url))});
   return p;
@@ -233,6 +234,7 @@ function startStream(u){
   else if(/\.ts(\?|#|$)/i.test(u))order=['mpegts','hls','native'];
   else if(/\.(mp4|mkv|webm|mov)(\?|#|$)/i.test(u))order=['native'];
   else order=['hls','mpegts','native'];
+  if(SP)u=SP+encodeURIComponent(orig);
   function attempt(i){
     if(my!==token)return;
     stopStream();
@@ -417,7 +419,8 @@ window.addEventListener('resize',function(){if(S.mode==='panel')showPanel()});
   try{S.fav=JSON.parse(store('iptv.fav')||'{}')||{}}catch(e){S.fav={}}
   if(u)store('iptv.url',u);
   S.url=u||store('iptv.url')||'';
-  if(S.url)loadFrom(S.url);else openSetup();
+  function go(){if(S.url)loadFrom(S.url);else openSetup()}
+  try{fetch('/__proxy_ok').then(function(r){if(r.ok)SP='/proxy?url='}).catch(function(){}).then(go)}catch(e){go()}
 })();
 })();
 </script>
