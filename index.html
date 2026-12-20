@@ -226,6 +226,17 @@ function stopStream(){
   try{v.pause();v.removeAttribute('src');v.load()}catch(e){}
 }
 function playVideo(){var p=v.play();if(p&&p.catch)p.catch(function(){})}
+function diagFail(orig,u){
+  if(SP){
+    fetch(u,{headers:{Range:'bytes=0-0'}}).then(function(r){
+      try{if(r.body)r.body.cancel()}catch(e){}
+      toast('Proxy local actif. Le serveur du flux répond HTTP '+r.status+(r.status>=400?' (refus ou flux indisponible)':' mais le format n\'est pas lisible'));
+    }).catch(function(){toast('Proxy local actif mais injoignable')});
+    return;
+  }
+  if(location.protocol==='http:'){toast('Proxy local non détecté : faites git pull puis redémarrez le serveur');return}
+  toast(/^http:/i.test(orig)?'Flux http:// sans HTTPS disponible, bloqué par la page https. Utilisez l\'app Windows/Linux ou le serveur local.':'Flux indisponible, bloqué (CORS) ou format non pris en charge');
+}
 function startStream(u){
   var orig=u;
   if(location.protocol==='https:'&&/^http:/i.test(u))u=u.replace(/^http:/i,'https:');
@@ -239,7 +250,7 @@ function startStream(u){
     if(my!==token)return;
     stopStream();
     var mode=order[i];
-    if(!mode){wait(false);toast(location.protocol==='https:'&&/^http:/i.test(orig)?'Flux http:// sans HTTPS disponible, bloqué par la page https. Utilisez l\'app Windows/Linux (Releases GitHub) ou un flux https.':'Flux indisponible, bloqué (CORS) ou format non pris en charge');return}
+    if(!mode){wait(false);diagFail(orig,u);return}
     wait('Chargement…');
     function next(){setTimeout(function(){attempt(i+1)},0)}
     stm=setTimeout(next,15000);
