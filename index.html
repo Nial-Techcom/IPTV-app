@@ -127,7 +127,8 @@ function fetchText(u){
   });
 }
 function getText(url){
-  var p=fetchText(url);
+  var u2=(location.protocol==='https:'&&/^http:/i.test(url))?url.replace(/^http:/i,'https:'):url;
+  var p=fetchText(u2);
   if(S.proxy)p=p.catch(function(){return fetchText(S.proxy+encodeURIComponent(url))});
   return p;
 }
@@ -225,6 +226,8 @@ function stopStream(){
 }
 function playVideo(){var p=v.play();if(p&&p.catch)p.catch(function(){})}
 function startStream(u){
+  var orig=u;
+  if(location.protocol==='https:'&&/^http:/i.test(u))u=u.replace(/^http:/i,'https:');
   token++;var my=token,order;
   if(/\.m3u8?(\?|#|$)/i.test(u)||/m3u8/i.test(u))order=['hls','native','mpegts'];
   else if(/\.ts(\?|#|$)/i.test(u))order=['mpegts','hls','native'];
@@ -234,7 +237,7 @@ function startStream(u){
     if(my!==token)return;
     stopStream();
     var mode=order[i];
-    if(!mode){wait(false);toast(location.protocol==='https:'&&/^http:/i.test(u)?'Flux http:// bloqué par la page https. Utilisez l\'app Windows/Linux (Releases GitHub) ou un flux https.':'Flux indisponible, bloqué (CORS) ou format non pris en charge');return}
+    if(!mode){wait(false);toast(location.protocol==='https:'&&/^http:/i.test(orig)?'Flux http:// sans HTTPS disponible, bloqué par la page https. Utilisez l\'app Windows/Linux (Releases GitHub) ou un flux https.':'Flux indisponible, bloqué (CORS) ou format non pris en charge');return}
     wait('Chargement…');
     function next(){setTimeout(function(){attempt(i+1)},0)}
     stm=setTimeout(next,15000);
