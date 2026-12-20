@@ -1,0 +1,29 @@
+{
+  "name": "iptv-app",
+  "version": "1.0.0",
+  "description": "Lecteur IPTV (M3U / HLS) pour Windows et Linux",
+  "main": "main.js",
+  "homepage": "https://github.com/Nial-Techcom/IPTV-app",
+  "author": { "name": "Nial-Techcom", "email": "noreply@users.noreply.github.com" },
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.nialtech.iptvapp",
+    "productName": "IPTV App",
+    "files": ["main.js", "index.html", "build/icon.png"],
+    "directories": { "buildResources": "build" },
+    "win": { "target": ["nsis", "portable"] },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "AudioVideo",
+      "icon": "build/icon.png"
+    }
+  }
+}
