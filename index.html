@@ -32,6 +32,9 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 .row.sel .st{color:#111}
 .row.pl .nm:before{content:"\25B6  ";color:#2ecc71}
 .row.sel.pl .nm:before{color:#111}
+.dot{width:1.1rem;height:1.1rem;border-radius:50%;margin-right:1.1rem;flex:none;background:#f59e0b}
+.dot.d-up{background:#22c55e}.dot.d-down{background:#ef4444}.dot.d-wait{background:#6b7280}
+.row.sel .dot{box-shadow:0 0 0 .22rem #111}
 #osd{display:none;position:fixed;right:3rem;top:2.5rem;background:rgba(9,11,17,.88);padding:1.2rem 2.2rem;border-radius:.8rem;font-size:2.6rem;z-index:10;max-width:60%}
 #osd small{display:block;font-size:1.4rem;color:#8a90a2;margin-top:.3rem}
 #buf{display:none;position:fixed;right:3rem;top:10rem;background:rgba(9,11,17,.88);padding:1rem 2rem;border-radius:.8rem;font-size:2.2rem;z-index:10}
@@ -83,8 +86,8 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 'use strict';
 var $=function(id){return document.getElementById(id)};
 var v=$('v');
-var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0};
-var ROW=72,SP='';
+var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0,st:{}};
+var ROW=72,SP='',VIS=[],fly={},qn=0,qs=[],rt=null;
 var MPEGTS='https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.min.js';
 
 function store(k,val){try{if(val===undefined)return localStorage.getItem(k);localStorage.setItem(k,val)}catch(e){return null}}
@@ -140,7 +143,7 @@ function loadFrom(url){
     if(/#EXT-X-(TARGETDURATION|STREAM-INF)/.test(t))list=[{name:'Flux',logo:'',group:'Divers',id:'',url:url,n:1}];
     else list=parseM3U(t);
     if(!list.length)throw new Error('empty');
-    S.all=list;buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();
+    S.all=list;S.st={};buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();
     var last=store('iptv.last'),li=-1;
     if(last)for(var i=0;i<S.view.length;i++)if(S.view[i].url===last){li=i;break}
     S.ci=li>=0?li:0;S.zone='chans';
@@ -187,14 +190,36 @@ function render(){
   renderCol($('cats'),S.cats,S.gi,S.zone==='cats',function(c,i,sel,cur){
     return '<div class="row'+(sel?' sel':cur?' cur':'')+'" data-i="'+i+'"><span class="nm">'+esc(c.name)+'</span><span class="ct">'+c.n+'</span></div>';
   });
-  renderCol($('chans'),S.view,S.ci,S.zone==='chans',function(ch,i,sel,cur){
-    var pl=S.cur&&S.cur.url===ch.url;
+  VIS=[];renderCol($('chans'),S.view,S.ci,S.zone==='chans',function(ch,i,sel,cur){
+    var pl=S.cur&&S.cur.url===ch.url;VIS.push(ch);
     var lg=ch.logo?'<img src="'+esc(ch.logo)+'" referrerpolicy="no-referrer" onerror="this.style.visibility=\'hidden\'">':'<span class="lg"></span>';
-    return '<div class="row'+(sel?' sel':cur?' cur':'')+(pl?' pl':'')+'" data-i="'+i+'"><span class="num">'+ch.n+'</span>'+lg+'<span class="nm">'+esc(ch.name)+'</span>'+(S.fav[ch.url]?'<span class="st">★</span>':'')+'</div>';
+    return '<div class="row'+(sel?' sel':cur?' cur':'')+(pl?' pl':'')+'" data-i="'+i+'"'+dotHtml(ch)+'<span class="num">'+ch.n+'</span>'+lg+'<span class="nm">'+esc(ch.name)+'</span>'+(S.fav[ch.url]?'<span class="st">★</span>':'')+'</div>';
   });
+  queueChecks();
   $('count').textContent=S.view.length+' chaîne'+(S.view.length>1?'s':'');
   var els=[$('q'),$('bPl'),$('bRe')];
   els.forEach(function(e,i){e.classList.toggle('foc',S.zone==='top'&&S.ti===i)});
+}
+function dotHtml(ch){
+  var s=S.st[ch.url],c=s==='up'?'d-up':s==='down'?'d-down':(SP&&!s?'d-wait':'d-unk');
+  return '<span class="dot '+c+'"></span>';
+}
+function redraw(){clearTimeout(rt);rt=setTimeout(function(){if(S.mode==='panel')render()},150)}
+function queueChecks(){
+  if(!SP)return;
+  qs=[];
+  VIS.forEach(function(ch){if(!S.st[ch.url]&&!fly[ch.url])qs.push(ch.url)});
+  pump();
+}
+function pump(){
+  while(qn<4&&qs.length){
+    var u=qs.shift();qn++;fly[u]=1;
+    (function(u){
+      fetch('/check?url='+encodeURIComponent(u)).then(function(r){return r.json()})
+        .then(function(j){S.st[u]=j.s||'unk'}).catch(function(){S.st[u]='unk'})
+        .then(function(){delete fly[u];qn--;redraw();pump()});
+    })(u);
+  }
 }
 function showPanel(){
   S.mode='panel';$('panel').style.display='block';
@@ -230,6 +255,7 @@ function diagFail(orig,u){
   if(SP){
     fetch(u,{headers:{Range:'bytes=0-0'}}).then(function(r){
       try{if(r.body)r.body.cancel()}catch(e){}
+      if(r.status>=400&&S.cur){S.st[S.cur.url]='down';redraw()}
       toast('Proxy local actif. Le serveur du flux répond HTTP '+r.status+(r.status>=400?' (refus ou flux indisponible)':' mais le format n\'est pas lisible'));
     }).catch(function(){toast('Proxy local actif mais injoignable')});
     return;
@@ -281,7 +307,7 @@ function startStream(u){
   }
   attempt(0);
 }
-v.addEventListener('playing',function(){clearTimeout(stm);wait(false)});
+v.addEventListener('playing',function(){clearTimeout(stm);wait(false);if(S.cur){S.st[S.cur.url]='up';redraw()}});
 v.addEventListener('waiting',function(){if(S.cur)wait('Mise en mémoire…')});
 v.addEventListener('canplay',function(){wait(false)});
 

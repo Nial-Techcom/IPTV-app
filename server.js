@@ -38,6 +38,41 @@ function upstream(target, req, redirects, cb) {
   r.end();
 }
 
+const cache = new Map();
+let active = 0;
+const waiting = [];
+function probe(target, cb) {
+  let done = false;
+  const fin = (v) => { if (!done) { done = true; clearTimeout(t); cb(v); } };
+  const t = setTimeout(() => fin({ s: 'unk', c: 0 }), 8000);
+  upstream(target, { headers: {} }, 0, (err, res) => {
+    if (done) { if (res) res.destroy(); return; }
+    if (err) {
+      return fin(/timeout|Delai|ETIMEDOUT|EAI_AGAIN/i.test(String(err.code || err.message)) ? { s: 'unk', c: 0 } : { s: 'down', c: 0 });
+    }
+    const c = res.statusCode;
+    res.destroy();
+    if (c >= 200 && c < 300) fin({ s: 'up', c });
+    else if (c === 429 || (c >= 300 && c < 400)) fin({ s: 'unk', c });
+    else fin({ s: 'down', c });
+  });
+}
+function check(target, cb) {
+  const c = cache.get(target);
+  if (c && Date.now() - c.t < 300000) return cb(c.v);
+  const run = () => {
+    active++;
+    probe(target, (v) => {
+      cache.set(target, { t: Date.now(), v });
+      active--;
+      cb(v);
+      const n = waiting.shift();
+      if (n) n();
+    });
+  };
+  if (active < 6) run(); else waiting.push(run);
+}
+
 function rewrite(body, base) {
   const P = (u) => {
     try { return '/proxy?url=' + encodeURIComponent(new URL(u, base).href); } catch (e) { return u; }
@@ -86,6 +121,11 @@ function proxy(req, res, target) {
 http.createServer((req, res) => {
   const u = new URL(req.url, 'http://localhost');
   if (u.pathname === '/__proxy_ok') { res.writeHead(200); return res.end('ok'); }
+  if (u.pathname === '/check') {
+    const t = u.searchParams.get('url');
+    if (!t) { res.writeHead(400); return res.end('url manquante'); }
+    return check(t, (v) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(v)); });
+  }
   if (u.pathname === '/proxy') {
     const t = u.searchParams.get('url');
     if (!t) { res.writeHead(400); return res.end('url manquante'); }
