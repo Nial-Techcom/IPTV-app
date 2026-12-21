@@ -56,11 +56,11 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 <div id="panel">
   <div id="top">
     <input id="q" type="text" placeholder="Rechercher une chaîne…" autocomplete="off">
-    <button class="btn" id="bPl">Playlist</button><button class="btn" id="bRe">Actualiser</button>
+    <button class="btn" id="bPl">Playlist</button><button class="btn" id="bRe">Actualiser</button><button class="btn" id="bSt">Statut : Tous</button>
     <div id="count"></div>
   </div>
   <div id="cols"><div id="cats"></div><div id="chans"></div></div>
-  <div id="hint">OK lire / plein écran &nbsp;·&nbsp; ← → colonnes &nbsp;·&nbsp; ROUGE playlist &nbsp;·&nbsp; VERT recherche &nbsp;·&nbsp; JAUNE favori &nbsp;·&nbsp; RETOUR masquer</div>
+  <div id="hint">OK lire / plein écran &nbsp;·&nbsp; ← → colonnes &nbsp;·&nbsp; ROUGE playlist &nbsp;·&nbsp; VERT recherche &nbsp;·&nbsp; JAUNE favori &nbsp;·&nbsp; BLEU statut &nbsp;·&nbsp; RETOUR masquer</div>
 </div>
 
 <div id="osd"></div>
@@ -86,8 +86,8 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 'use strict';
 var $=function(id){return document.getElementById(id)};
 var v=$('v');
-var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0,st:{},sts:{}};
-var ROW=72,SP='',VIS=[],fly={},qn=0,qs=[],rt=null;
+var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0,st:{},sts:{},sf:'',base:[]};
+var ROW=72,SP='',VIS=[],fly={},qn=0,qs=[],bq=[],rt=null;
 var MPEGTS='https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.min.js';
 
 function store(k,val){try{if(val===undefined)return localStorage.getItem(k);localStorage.setItem(k,val)}catch(e){return null}}
@@ -161,13 +161,14 @@ function buildCats(){
 }
 function applyFilter(){
   var c=S.cats[S.gi]||S.cats[0],q=S.q.toLowerCase(),fc=0;
-  S.view=S.all.filter(function(ch){
+  S.base=S.all.filter(function(ch){
     if(S.fav[ch.url])fc++;
     if(c.fav&&!S.fav[ch.url])return false;
     if(c.g!==undefined&&ch.group!==c.g)return false;
     if(q&&ch.name.toLowerCase().indexOf(q)<0)return false;
     return true;
   });
+  S.view=S.sf?S.base.filter(function(ch){return S.st[ch.url]===S.sf}):S.base;
   if(S.cats[1])S.cats[1].n=fc;
   if(S.ci>=S.view.length)S.ci=Math.max(0,S.view.length-1);
 }
@@ -196,15 +197,30 @@ function render(){
     return '<div class="row'+(sel?' sel':cur?' cur':'')+(pl?' pl':'')+'" data-i="'+i+'">'+dotHtml(ch)+'<span class="num">'+ch.n+'</span>'+lg+'<span class="nm">'+esc(ch.name)+'</span>'+(S.fav[ch.url]?'<span class="st">★</span>':'')+'</div>';
   });
   queueChecks();
-  $('count').textContent=S.view.length+' chaîne'+(S.view.length>1?'s':'');
-  var els=[$('q'),$('bPl'),$('bRe')];
+  var rem=bq.length+qn;
+  $('count').textContent=S.view.length+' chaîne'+(S.view.length>1?'s':'')+(S.sf&&rem?' · '+rem+' à vérifier':'');
+  var els=[$('q'),$('bPl'),$('bRe'),$('bSt')];
   els.forEach(function(e,i){e.classList.toggle('foc',S.zone==='top'&&S.ti===i)});
 }
 function dotHtml(ch){
   var s=S.st[ch.url],c=s==='up'?'d-up':s==='down'?'d-down':(SP&&!s?'d-wait':'d-unk');
   return '<span class="dot '+c+'"></span>';
 }
-function redraw(){clearTimeout(rt);rt=setTimeout(function(){if(S.mode==='panel')render()},150)}
+function redraw(){clearTimeout(rt);rt=setTimeout(function(){
+  if(S.mode!=='panel')return;
+  if(S.sf){var cu=S.view[S.ci]&&S.view[S.ci].url;applyFilter();if(cu)for(var i=0;i<S.view.length;i++)if(S.view[i].url===cu){S.ci=i;break}}
+  render();
+},150)}
+var SFS=[['','Tous'],['up','Vert'],['unk','Orange'],['down','Rouge']];
+function startBg(){if(S.sf&&SP){bq=S.base.map(function(c){return c.url});pump()}else bq=[]}
+function cycleStatus(){
+  if(!SP){toast('Filtre de statut indisponible sans le serveur local');return}
+  if(S.mode==='play')showPanel();
+  var i=0;for(var k=0;k<SFS.length;k++)if(SFS[k][0]===S.sf)i=k;
+  i=(i+1)%SFS.length;S.sf=SFS[i][0];
+  $('bSt').textContent='Statut : '+SFS[i][1];
+  S.ci=0;applyFilter();startBg();render();
+}
 function queueChecks(){
   if(!SP)return;
   qs=[];
@@ -212,8 +228,10 @@ function queueChecks(){
   pump();
 }
 function pump(){
-  while(qn<4&&qs.length){
-    var u=qs.shift();qn++;fly[u]=1;
+  while(qn<4&&(qs.length||bq.length)){
+    var u=qs.length?qs.shift():bq.shift();
+    if(fly[u]||(S.st[u]&&Date.now()-(S.sts[u]||0)<=300000))continue;
+    qn++;fly[u]=1;
     (function(u){
       fetch('/check?url='+encodeURIComponent(u)).then(function(r){return r.json()})
         .then(function(j){S.st[u]=j.s||'unk';S.sts[u]=Date.now()}).catch(function(){S.st[u]='unk';S.sts[u]=Date.now()})
@@ -379,14 +397,14 @@ $('bCancel').onclick=closeSetup;
 var fsDone=false;
 function enter(){
   if(S.zone==='top'){
-    if(S.ti===0)$('q').focus();else if(S.ti===1)openSetup();else loadFrom(S.url);
+    if(S.ti===0)$('q').focus();else if(S.ti===1)openSetup();else if(S.ti===2)loadFrom(S.url);else cycleStatus();
   }else if(S.zone==='cats'){S.zone='chans'}
   else{
     var ch=S.view[S.ci];if(!ch)return;
     if(S.cur&&S.cur.url===ch.url)hidePanel();else play(ch);
   }
 }
-function selGroup(){S.ci=0;applyFilter()}
+function selGroup(){S.ci=0;applyFilter();startBg()}
 function keyPanel(e){
   var k=e.keyCode,page=Math.max(1,Math.floor($('chans').clientHeight/ROW)-1);
   switch(k){
@@ -400,7 +418,7 @@ function keyPanel(e){
       else if(S.gi<S.cats.length-1){S.gi++;selGroup()}
       break;
     case 37:if(S.zone==='chans')S.zone='cats';else if(S.zone==='top'&&S.ti>0)S.ti--;break;
-    case 39:if(S.zone==='cats')S.zone='chans';else if(S.zone==='top'&&S.ti<2)S.ti++;break;
+    case 39:if(S.zone==='cats')S.zone='chans';else if(S.zone==='top'&&S.ti<3)S.ti++;break;
     case 33:if(S.zone==='chans')S.ci=Math.max(0,S.ci-page);break;
     case 34:if(S.zone==='chans')S.ci=Math.min(S.view.length-1,S.ci+page);break;
     case 13:enter();break;
@@ -429,15 +447,17 @@ function onKey(e){
   }
   if(k===403){openSetup();e.preventDefault();return}
   if(k===404){showPanel();S.zone='top';S.ti=0;render();q.focus();e.preventDefault();return}
+  if(k===406){cycleStatus();e.preventDefault();return}
   if(k===405||k===70){toggleFav(S.mode==='panel'?S.view[S.ci]:S.cur);e.preventDefault();return}
   if((k>=48&&k<=57)||(k>=96&&k<=105)){numKey(k>=96?k-96:k-48);e.preventDefault();return}
   if(S.mode==='play')keyPlay(e);else keyPanel(e);
 }
 document.addEventListener('keydown',onKey);
 
-$('q').addEventListener('input',function(){S.q=this.value;S.ci=0;applyFilter();render()});
+$('q').addEventListener('input',function(){S.q=this.value;S.ci=0;applyFilter();startBg();render()});
 $('bPl').onclick=openSetup;
 $('bRe').onclick=function(){if(S.url)loadFrom(S.url)};
+$('bSt').onclick=cycleStatus;
 $('cats').addEventListener('click',function(e){
   var r=e.target.closest?e.target.closest('.row'):null;if(!r)return;
   S.gi=+r.getAttribute('data-i');S.zone='cats';selGroup();render();
