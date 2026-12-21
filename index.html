@@ -86,7 +86,7 @@ body{margin:0;width:100vw;height:100vh;overflow:hidden;background:#000;color:#ff
 'use strict';
 var $=function(id){return document.getElementById(id)};
 var v=$('v');
-var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0,st:{}};
+var S={all:[],cats:[],gi:0,ci:0,zone:'chans',ti:0,view:[],mode:'loading',cur:null,fav:{},url:'',proxy:'',q:'',si:0,st:{},sts:{}};
 var ROW=72,SP='',VIS=[],fly={},qn=0,qs=[],rt=null;
 var MPEGTS='https://cdn.jsdelivr.net/npm/mpegts.js@1/dist/mpegts.min.js';
 
@@ -143,7 +143,7 @@ function loadFrom(url){
     if(/#EXT-X-(TARGETDURATION|STREAM-INF)/.test(t))list=[{name:'Flux',logo:'',group:'Divers',id:'',url:url,n:1}];
     else list=parseM3U(t);
     if(!list.length)throw new Error('empty');
-    S.all=list;S.st={};buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();
+    S.all=list;S.st={};S.sts={};buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();
     var last=store('iptv.last'),li=-1;
     if(last)for(var i=0;i<S.view.length;i++)if(S.view[i].url===last){li=i;break}
     S.ci=li>=0?li:0;S.zone='chans';
@@ -208,7 +208,7 @@ function redraw(){clearTimeout(rt);rt=setTimeout(function(){if(S.mode==='panel')
 function queueChecks(){
   if(!SP)return;
   qs=[];
-  VIS.forEach(function(ch){if(!S.st[ch.url]&&!fly[ch.url])qs.push(ch.url)});
+  VIS.forEach(function(ch){if((!S.st[ch.url]||Date.now()-(S.sts[ch.url]||0)>300000)&&!fly[ch.url])qs.push(ch.url)});
   pump();
 }
 function pump(){
@@ -216,7 +216,7 @@ function pump(){
     var u=qs.shift();qn++;fly[u]=1;
     (function(u){
       fetch('/check?url='+encodeURIComponent(u)).then(function(r){return r.json()})
-        .then(function(j){S.st[u]=j.s||'unk'}).catch(function(){S.st[u]='unk'})
+        .then(function(j){S.st[u]=j.s||'unk';S.sts[u]=Date.now()}).catch(function(){S.st[u]='unk';S.sts[u]=Date.now()})
         .then(function(){delete fly[u];qn--;redraw();pump()});
     })(u);
   }
@@ -307,7 +307,7 @@ function startStream(u){
   }
   attempt(0);
 }
-v.addEventListener('playing',function(){clearTimeout(stm);wait(false);if(S.cur){S.st[S.cur.url]='up';redraw()}});
+v.addEventListener('playing',function(){clearTimeout(stm);wait(false);if(S.cur){S.st[S.cur.url]='up';S.sts[S.cur.url]=Date.now();redraw()}});
 v.addEventListener('waiting',function(){if(S.cur)wait('Mise en mémoire…')});
 v.addEventListener('canplay',function(){wait(false)});
 
@@ -447,6 +447,7 @@ $('chans').addEventListener('click',function(e){
   S.ci=+r.getAttribute('data-i');S.zone='chans';enter();render();
 });
 window.addEventListener('resize',function(){if(S.mode==='panel')showPanel()});
+setInterval(function(){if(S.mode==='panel')render()},60000);
 
 /* ---------- Démarrage ---------- */
 (function boot(){

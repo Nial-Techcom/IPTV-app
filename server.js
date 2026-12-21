@@ -60,7 +60,7 @@ function probe(target, cb) {
 }
 function check(target, cb) {
   const c = cache.get(target);
-  if (c && Date.now() - c.t < 300000) return cb(c.v);
+  if (c && Date.now() - c.t < 240000) return cb(c.v);
   const run = () => {
     active++;
     probe(target, (v) => {
