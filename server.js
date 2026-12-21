@@ -48,7 +48,8 @@ function probe(target, cb) {
   upstream(target, { headers: {} }, 0, (err, res) => {
     if (done) { if (res) res.destroy(); return; }
     if (err) {
-      return fin(/timeout|Delai|ETIMEDOUT|EAI_AGAIN/i.test(String(err.code || err.message)) ? { s: 'unk', c: 0 } : { s: 'down', c: 0 });
+      const code = String(err.code || err.message);
+      return fin({ s: /ENOTFOUND|ECONNREFUSED/.test(code) ? 'down' : 'unk', c: 0, e: code });
     }
     const c = res.statusCode;
     res.destroy();
