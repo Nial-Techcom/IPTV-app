@@ -122,17 +122,32 @@ function parseM3U(text){
 /*PARSER-END*/
 
 /* ---------- Playlist ---------- */
+/* Abandonne seulement si plus rien n'arrive : une grosse playlist peut être longue. */
 function fetchText(u){
   return new Promise(function(res,rej){
-    var done=false,t=setTimeout(function(){if(!done){done=true;rej(new Error('Délai dépassé'))}},40000);
-    fetch(u).then(function(r){if(!r.ok)throw new Error('HTTP '+r.status);return r.text()})
-      .then(function(x){if(!done){done=true;clearTimeout(t);res(x)}})
-      .catch(function(e){if(!done){done=true;clearTimeout(t);rej(e)}});
+    var done=false,t=null,ac=window.AbortController?new AbortController():null;
+    function end(f,x){if(done)return;done=true;clearTimeout(t);f(x)}
+    function arm(ms){clearTimeout(t);t=setTimeout(function(){end(rej,new Error('délai dépassé'));try{if(ac)ac.abort()}catch(e){}},ms)}
+    arm(40000);
+    fetch(u,ac?{signal:ac.signal}:{}).then(function(r){
+      if(!r.ok)throw new Error('HTTP '+r.status);
+      if(!r.body||!r.body.getReader||!window.TextDecoder){arm(180000);return r.text()}
+      var rd=r.body.getReader(),dec=new TextDecoder(),out='',n=0;
+      return (function more(){
+        return rd.read().then(function(x){
+          if(done)return '';
+          if(x.done)return out+dec.decode();
+          arm(40000);n+=x.value.length;out+=dec.decode(x.value,{stream:true});
+          if(n>=100000)wait('Chargement de la playlist… '+(n/1e6).toFixed(1).replace('.',',')+' Mo');
+          return more();
+        });
+      })();
+    }).then(function(x){end(res,x)}).catch(function(e){end(rej,e)});
   });
 }
 function getText(url){
   var u2=(location.protocol==='https:'&&/^http:/i.test(url))?url.replace(/^http:/i,'https:'):url;
-  if(SP)return fetchText(SP+encodeURIComponent(url));
+  if(SP)return fetchText('/proxy?list=1&url='+encodeURIComponent(url));
   var p=fetchText(u2);
   if(S.proxy)p=p.catch(function(){return fetchText(S.proxy+encodeURIComponent(url))});
   return p;
