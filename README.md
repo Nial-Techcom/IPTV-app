@@ -6,6 +6,7 @@ Lecteur IPTV (playlist M3U / M3U8, HLS, TS) pour TV Hisense VIDAA — applicatio
 - Premier lancement : saisir l'URL de la playlist M3U (mémorisée ensuite).
 - ↑ ↓ ← → naviguer · OK lire / plein écran · RETOUR afficher/masquer la liste
 - En lecture : ↑ ↓ ou CH+ / CH- pour zapper, touches chiffres pour un numéro de chaîne
+- Si un format ne marche pas, l'app essaie les autres toute seule (HLS, TS, lecteur natif, puis `.m3u8` / `.ts` chez les fournisseurs Xtream) et retient celui qui marche
 - ROUGE playlist · VERT recherche · JAUNE favori
 
 ## Installation sur la TV (app dans le menu)
@@ -30,6 +31,8 @@ Si le serveur de la playlist refuse l'accès depuis un navigateur, renseigner un
 ## Serveur local pour la TV (recommandé)
 `server.js` sert l'app en HTTP et ajoute un proxy de flux : plus de blocage CORS ni http/https. L'app détecte le proxy automatiquement.
 **Ne pas exposer ce serveur sur Internet** (proxy ouvert) — réseau local uniquement.
+
+Node.js 18 ou plus récent, aucune dépendance à installer : `npm run serve` pour lancer, `npm test` pour les tests.
 
 ### Docker
 ```

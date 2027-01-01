@@ -102,6 +102,7 @@ function parseM3U(text){
     if(l.indexOf('#EXTINF')===0){
       var q=false,idx=-1;
       for(var j=0;j<l.length;j++){var c=l.charAt(j);if(c==='"')q=!q;else if(c===','&&!q){idx=j;break}}
+      if(idx<0)idx=l.lastIndexOf(',');
       var head=idx>=0?l.slice(0,idx):l,name=idx>=0?l.slice(idx+1).trim():'';
       var attrs={},re=/([A-Za-z0-9_-]+)="([^"]*)"/g,m;
       while((m=re.exec(head)))attrs[m[1].toLowerCase()]=m[2];
@@ -143,14 +144,14 @@ function loadFrom(url){
     if(/#EXT-X-(TARGETDURATION|STREAM-INF)/.test(t))list=[{name:'Flux',logo:'',group:'Divers',id:'',url:url,n:1}];
     else list=parseM3U(t);
     if(!list.length)throw new Error('empty');
-    S.all=list;S.st={};S.sts={};buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();
+    S.all=list;S.st={};S.sts={};buildCats();S.gi=0;S.q='';$('q').value='';applyFilter();startBg();
     var last=store('iptv.last'),li=-1;
     if(last)for(var i=0;i<S.view.length;i++)if(S.view[i].url===last){li=i;break}
     S.ci=li>=0?li:0;S.zone='chans';
     wait(false);showPanel();toast(S.all.length+' chaînes chargées');
   }).catch(function(err){
     wait(false);
-    toast(err&&err.message==='empty'?'Aucune chaîne trouvée dans ce fichier.':'Échec du chargement. Le serveur bloque peut-être l\'accès navigateur (CORS) : renseignez un proxy dans « Playlist ».');
+    toast(err&&err.message==='empty'?'Aucune chaîne trouvée dans ce fichier.':SP?'Échec du chargement de la playlist ('+(err&&err.message||'erreur réseau')+'). Vérifiez l\'URL.':'Échec du chargement. Le serveur bloque peut-être l\'accès navigateur (CORS) : renseignez un proxy dans « Playlist ».');
     if(S.all.length)showPanel();else openSetup();
   });
 }
@@ -263,41 +264,87 @@ function loadScript(src,cb){
   document.head.appendChild(s);
 }
 function stopStream(){
-  clearTimeout(stm);v.onerror=null;
+  clearTimeout(stm);v.onerror=null;v.onended=null;
   if(hls){try{hls.destroy()}catch(e){}hls=null}
   if(mp){try{mp.pause();mp.unload();mp.detachMediaElement();mp.destroy()}catch(e){}mp=null}
   try{v.pause();v.removeAttribute('src');v.load()}catch(e){}
 }
 function playVideo(){var p=v.play();if(p&&p.catch)p.catch(function(){})}
 function diagFail(orig,u){
+  var ch=S.cur,my=token;
   if(SP){
     fetch(u,{headers:{Range:'bytes=0-0'}}).then(function(r){
       try{if(r.body)r.body.cancel()}catch(e){}
-      if(r.status>=400&&S.cur){S.st[S.cur.url]='down';redraw()}
+      if(r.status>=400&&ch){S.st[ch.url]='down';S.sts[ch.url]=Date.now();redraw()}
+      if(my!==token)return;
       toast('Proxy local actif. Le serveur du flux répond HTTP '+r.status+(r.status>=400?' (refus ou flux indisponible)':' mais le format n\'est pas lisible'));
-    }).catch(function(){toast('Proxy local actif mais injoignable')});
+    }).catch(function(){if(my===token)toast('Proxy local actif mais injoignable')});
     return;
   }
   if(location.protocol==='http:'){toast('Proxy local non détecté : faites git pull puis redémarrez le serveur');return}
   toast(/^http:/i.test(orig)?'Flux http:// sans HTTPS disponible, bloqué par la page https. Utilisez l\'app Windows/Linux ou le serveur local.':'Flux indisponible, bloqué (CORS) ou format non pris en charge');
 }
-function startStream(u){
-  var orig=u;
+/* URL sans extension : lit le début du flux pour choisir le bon lecteur tout de suite. */
+function sniff(u,cb){
+  var done=false,rd=null,ac=window.AbortController?new AbortController():null;
+  function fin(k){if(done)return;done=true;clearTimeout(t);try{if(rd)rd.cancel().catch(function(){})}catch(e){}try{if(ac)ac.abort()}catch(e){}cb(k)}
+  var t=setTimeout(function(){fin('')},6000);
+  try{
+    fetch(u,ac?{signal:ac.signal}:{}).then(function(r){
+      if(!r.ok||!r.body||!r.body.getReader)return fin('');
+      rd=r.body.getReader();
+      return rd.read().then(function(x){
+        var b=x.value;
+        if(!b||!b.length)return fin('');
+        fin(b[0]===0x47?'ts':(b[0]===0x23||b[0]===0xEF)?'hls':'');
+      });
+    }).catch(function(){fin('')});
+  }catch(e){fin('')}
+}
+/* Serveurs Xtream : la même chaîne existe souvent en .m3u8 et en .ts. */
+function variants(u){
+  var m=/^(https?:\/\/[^\/]+)\/(?:live\/)?([^\/?#]+)\/([^\/?#]+)\/(\d+)(?:\.(ts|m3u8))?$/i.exec(u);
+  if(!m)return [];
+  var b=m[1]+'/live/'+m[2]+'/'+m[3]+'/'+m[4],e=(m[5]||'').toLowerCase(),a=[];
+  if(e!=='m3u8')a.push([b+'.m3u8','hls']);
+  if(e!=='ts')a.push([b+'.ts','mpegts']);
+  return a;
+}
+var retries=0,playedAt=0,good={},trying=null; /* good : format qui a marché, par chaîne */
+function startStream(u,again){
+  if(!again)retries=0;
+  playedAt=0;
+  var orig=u,probe=false;
   if(location.protocol==='https:'&&/^http:/i.test(u))u=u.replace(/^http:/i,'https:');
   token++;var my=token,order;
   if(/\.m3u8?(\?|#|$)/i.test(u)||/m3u8/i.test(u))order=['hls','native','mpegts'];
   else if(/\.ts(\?|#|$)/i.test(u))order=['mpegts','hls','native'];
-  else if(/\.(mp4|mkv|webm|mov)(\?|#|$)/i.test(u))order=['native'];
-  else order=['hls','mpegts','native'];
-  if(SP)u=SP+encodeURIComponent(orig);
+  else if(/\.(mp4|mkv|webm|mov)(\?|#|$)/i.test(u))order=['native','mpegts','hls'];
+  else{order=['hls','mpegts','native'];probe=true}
+  function via(x){return SP?SP+encodeURIComponent(x):x}
+  var raw=SP?orig:u,steps=[];u=via(raw);
+  function plan(){
+    steps=order.map(function(m){return [raw,m]}).concat(variants(raw));
+    if(good[orig])steps.unshift(good[orig]);
+  }
   function attempt(i){
     if(my!==token)return;
+    if(playedAt){ /* coupure en cours de lecture : on relance la même chaîne */
+      if(Date.now()-playedAt>60000)retries=0;
+      if(retries<3){
+        retries++;stopStream();wait('Reconnexion…');
+        setTimeout(function(){if(my===token)startStream(orig,true)},1000*retries);
+        return;
+      }
+    }
     stopStream();
-    var mode=order[i];
-    if(!mode){wait(false);diagFail(orig,u);return}
-    wait('Chargement…');
-    function next(){setTimeout(function(){attempt(i+1)},0)}
-    stm=setTimeout(next,15000);
+    var step=steps[i];
+    if(!step){trying=null;delete good[orig];wait(false);diagFail(orig,u);return}
+    var mode=step[1],src=via(step[0]);trying=[orig,step];
+    wait(i?'Essai d\'un autre format… ('+(i+1)+'/'+steps.length+')':'Chargement…');
+    var gone=false;
+    function next(){if(gone)return;gone=true;setTimeout(function(){attempt(i+1)},0)}
+    stm=setTimeout(next,i?10000:15000);
     if(mode==='hls'){
       if(!window.Hls||!Hls.isSupported())return next();
       var h=new Hls({maxBufferLength:30,manifestLoadingMaxRetry:1,levelLoadingMaxRetry:2,fragLoadingMaxRetry:3}),rec=0;
@@ -308,24 +355,32 @@ function startStream(u){
         next();
       });
       h.on(Hls.Events.MANIFEST_PARSED,playVideo);
-      h.loadSource(u);h.attachMedia(v);
+      h.loadSource(src);h.attachMedia(v);
     }else if(mode==='mpegts'){
       loadScript(MPEGTS,function(ok){
         if(my!==token)return;
         if(!ok||!window.mpegts||!mpegts.getFeatureList().mseLivePlayback)return next();
-        var p=mpegts.createPlayer({type:'mpegts',isLive:true,url:u},{enableWorker:false,liveBufferLatencyChasing:true});
+        var p=mpegts.createPlayer({type:'mpegts',isLive:true,url:src},{enableWorker:false,liveBufferLatencyChasing:true});
         mp=p;p.attachMediaElement(v);p.load();
         p.on(mpegts.Events.ERROR,function(){if(mp===p&&my===token)next()});
+        /* Direct fermé par le serveur : on attend la fin du tampon avant de relancer. */
+        v.onended=function(){if(mp===p&&my===token&&!/\/(movie|series)\//i.test(orig))next()};
         var pr=p.play();if(pr&&pr.catch)pr.catch(function(){});
       });
     }else{
       v.onerror=function(){if(my===token)next()};
-      v.src=u;playVideo();
+      v.src=src;playVideo();
     }
   }
-  attempt(0);
+  if(!probe||good[orig]){plan();return attempt(0)}
+  stopStream();wait('Chargement…');
+  sniff(u,function(k){
+    if(my!==token)return;
+    if(k==='ts')order=['mpegts','hls','native'];
+    plan();attempt(0);
+  });
 }
-v.addEventListener('playing',function(){clearTimeout(stm);wait(false);if(S.cur){S.st[S.cur.url]='up';S.sts[S.cur.url]=Date.now();redraw()}});
+v.addEventListener('playing',function(){clearTimeout(stm);wait(false);if(!playedAt)playedAt=Date.now();if(trying)good[trying[0]]=trying[1];if(S.cur){S.st[S.cur.url]='up';S.sts[S.cur.url]=Date.now();redraw()}});
 v.addEventListener('waiting',function(){if(S.cur)wait('Mise en mémoire…')});
 v.addEventListener('canplay',function(){wait(false)});
 
@@ -392,6 +447,7 @@ $('bGo').onclick=function(){
   $('setup').style.display='none';loadFrom(u);
 };
 $('bCancel').onclick=closeSetup;
+['iUrl','iProxy'].forEach(function(id){$(id).addEventListener('focus',function(){S.si=setupItems().indexOf(this);setupRender()})});
 
 /* ---------- Télécommande ---------- */
 var fsDone=false;
@@ -478,7 +534,7 @@ setInterval(function(){if(S.mode==='panel')render()},60000);
   if(u)store('iptv.url',u);
   S.url=u||store('iptv.url')||'';
   function go(){if(S.url)loadFrom(S.url);else openSetup()}
-  try{fetch('/__proxy_ok').then(function(r){if(r.ok)SP='/proxy?url='}).catch(function(){}).then(go)}catch(e){go()}
+  try{fetch('/__proxy_ok').then(function(r){return r.ok?r.text():''}).then(function(t){if(t==='ok')SP='/proxy?url='}).catch(function(){}).then(go)}catch(e){go()}
 })();
 })();
 </script>
