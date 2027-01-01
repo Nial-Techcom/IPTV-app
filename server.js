@@ -16,26 +16,35 @@ const FILES = {
   '/thumbnail.png': ['thumbnail.png', 'image/png']
 };
 
-function upstream(target, req, redirects, cb) {
-  let done = false;
+// Renvoie une fonction qui abandonne la requete (client parti, delai depasse).
+function upstream(target, req, cb) {
+  let done = false, aborted = false, current = null;
   const finish = (e, r, u) => { if (!done) { done = true; cb(e, r, u); } };
-  let url;
-  try { url = new URL(target); } catch (e) { return finish(new Error('URL invalide')); }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return finish(new Error('Protocole non supporte'));
-  const headers = { 'User-Agent': UA, Accept: '*/*' };
-  if (req.headers.range) headers.Range = req.headers.range;
-  const lib = url.protocol === 'https:' ? https : http;
-  const r = lib.request(url, { method: 'GET', headers, timeout: 20000 }, (res) => {
-    if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
-      res.resume();
-      done = true;
-      return upstream(new URL(res.headers.location, url).href, req, redirects + 1, cb);
-    }
-    finish(null, res, url.href);
-  });
-  r.on('timeout', () => r.destroy(new Error('Delai depasse')));
-  r.on('error', (e) => finish(e));
-  r.end();
+  const go = (href, redirects) => {
+    if (aborted) return;
+    try {
+      const url = new URL(href);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return finish(new Error('Protocole non supporte'));
+      const headers = { 'User-Agent': UA, Accept: '*/*', 'Accept-Encoding': 'identity' };
+      if (req.headers.range) headers.Range = req.headers.range;
+      const lib = url.protocol === 'https:' ? https : http;
+      const r = current = lib.request(url, { method: 'GET', headers, timeout: 20000 }, (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects < 5) {
+          res.on('error', () => {});
+          res.resume();
+          let next;
+          try { next = new URL(res.headers.location, url).href; } catch (e) { return finish(new Error('Redirection invalide')); }
+          return go(next, redirects + 1);
+        }
+        finish(null, res, url.href);
+      });
+      r.on('timeout', () => r.destroy(new Error('Delai depasse')));
+      r.on('error', (e) => { if (r === current) finish(e); });
+      r.end();
+    } catch (e) { finish(new Error('URL invalide')); }
+  };
+  go(target, 0);
+  return () => { aborted = true; done = true; if (current) current.destroy(); };
 }
 
 const cache = new Map();
@@ -44,14 +53,15 @@ const waiting = [];
 function probe(target, cb) {
   let done = false;
   const fin = (v) => { if (!done) { done = true; clearTimeout(t); cb(v); } };
-  const t = setTimeout(() => fin({ s: 'unk', c: 0 }), 8000);
-  upstream(target, { headers: {} }, 0, (err, res) => {
-    if (done) { if (res) res.destroy(); return; }
+  let abort = () => {};
+  const t = setTimeout(() => { abort(); fin({ s: 'unk', c: 0 }); }, 8000);
+  abort = upstream(target, { headers: {} }, (err, res) => {
     if (err) {
       const code = String(err.code || err.message);
       return fin({ s: /ENOTFOUND|ECONNREFUSED/.test(code) ? 'down' : 'unk', c: 0, e: code });
     }
     const c = res.statusCode;
+    res.on('error', () => {});
     res.destroy();
     if (c >= 200 && c < 300) fin({ s: 'up', c });
     else if (c === 429 || (c >= 300 && c < 400)) fin({ s: 'unk', c });
@@ -64,7 +74,9 @@ function check(target, cb) {
   const run = () => {
     active++;
     probe(target, (v) => {
+      cache.delete(target);
       cache.set(target, { t: Date.now(), v });
+      if (cache.size > 5000) cache.delete(cache.keys().next().value);
       active--;
       cb(v);
       const n = waiting.shift();
@@ -76,6 +88,7 @@ function check(target, cb) {
 
 function rewrite(body, base) {
   const P = (u) => {
+    if (/^data:/i.test(u)) return u;
     try { return '/proxy?url=' + encodeURIComponent(new URL(u, base).href); } catch (e) { return u; }
   };
   return body.split(/\r?\n/).map((l) => {
@@ -85,42 +98,66 @@ function rewrite(body, base) {
   }).join('\n');
 }
 
+// Playlist de chaines : renvoyee telle quelle. Manifeste HLS : tout passe par le proxy.
+const isHls = (body) => /^#EXT-X-(TARGETDURATION|STREAM-INF)/m.test(body);
+
 function proxy(req, res, target) {
-  upstream(target, req, 0, (err, up, finalUrl) => {
+  const abort = upstream(target, req, (err, up, finalUrl) => {
     if (err) {
-      if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Erreur proxy : ' + err.message);
     }
     const h = { 'Access-Control-Allow-Origin': '*' };
-    ['content-type', 'content-range', 'accept-ranges'].forEach((k) => { if (up.headers[k]) h[k] = up.headers[k]; });
-    const ct = (up.headers['content-type'] || '').toLowerCase();
-    const maybeM3U = /mpegurl/.test(ct) || /\.m3u8?(\?|$)/i.test(finalUrl);
-    if (maybeM3U) {
-      const chunks = [];
+    ['content-type', 'content-range', 'accept-ranges', 'content-encoding'].forEach((k) => { if (up.headers[k]) h[k] = up.headers[k]; });
+    // Flux coupe en route : on coupe aussi le client pour que le lecteur le voie.
+    up.on('error', () => res.destroy());
+    const stream = (first) => {
+      if (up.headers['content-length']) h['content-length'] = up.headers['content-length'];
+      res.writeHead(up.statusCode, h);
+      if (first) res.write(first);
+      up.pipe(res);
+    };
+    const manifest = (first) => {
+      const chunks = [first];
       up.on('data', (c) => chunks.push(c));
       up.on('end', () => {
-        let body = Buffer.concat(chunks).toString('utf8');
-        // Manifeste HLS : on fait passer segments et sous-playlists par le proxy.
-        // Playlist de chaines (sans #EXT-X-) : renvoyee telle quelle.
-        if (body.indexOf('#EXT-X-') >= 0) body = rewrite(body, finalUrl);
+        let body = Buffer.concat(chunks);
+        const text = body.toString('utf8');
+        if (isHls(text)) {
+          body = Buffer.from(rewrite(text, finalUrl));
+          h['content-type'] = 'application/vnd.apple.mpegurl';
+        }
         h['content-type'] = h['content-type'] || 'application/vnd.apple.mpegurl';
-        h['content-length'] = Buffer.byteLength(body);
+        h['content-length'] = body.length;
         res.writeHead(up.statusCode, h);
         res.end(body);
       });
-      up.on('error', () => res.end());
-      return;
-    }
-    if (up.headers['content-length']) h['content-length'] = up.headers['content-length'];
-    res.writeHead(up.statusCode, h);
-    up.pipe(res);
-    up.on('error', () => res.end());
-    res.on('close', () => up.destroy());
+    };
+    // Beaucoup de serveurs envoient un manifeste sans extension .m3u8 ni bon
+    // Content-Type : on se fie au debut du contenu.
+    const MAGIC = '#EXTM3U';
+    let head = Buffer.alloc(0);
+    const onData = (c) => {
+      head = Buffer.concat([head, c]);
+      const t = head.toString('utf8').replace(/^\uFEFF/, '').trimStart();
+      if (t.length < MAGIC.length && MAGIC.startsWith(t) && head.length < 64) return;
+      up.pause();
+      up.removeListener('data', onData);
+      up.removeListener('end', onEnd);
+      if (up.statusCode === 200 && t.startsWith(MAGIC)) manifest(head); else stream(head);
+      up.resume();
+    };
+    const onEnd = () => { res.writeHead(up.statusCode, h); res.end(head); };
+    up.on('data', onData);
+    up.on('end', onEnd);
   });
+  // Changement de chaine : liberer tout de suite la connexion chez le fournisseur.
+  res.on('close', abort);
 }
 
-http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://localhost');
+const server = http.createServer((req, res) => {
+  let u;
+  try { u = new URL(req.url, 'http://localhost'); } catch (e) { res.writeHead(400); return res.end('Requete invalide'); }
   if (u.pathname === '/__proxy_ok') { res.writeHead(200); return res.end('ok'); }
   if (u.pathname === '/check') {
     const t = u.searchParams.get('url');
@@ -139,4 +176,9 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': f[1], 'Cache-Control': 'no-cache' });
     res.end(d);
   });
-}).listen(PORT, '0.0.0.0', () => console.log('IPTV : http://<ip-de-ce-serveur>:' + PORT + '/'));
+});
+
+if (require.main === module) {
+  server.listen(PORT, '0.0.0.0', () => console.log('IPTV : http://<ip-de-ce-serveur>:' + PORT + '/'));
+}
+module.exports = server;

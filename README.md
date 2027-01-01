@@ -31,6 +31,8 @@ Si le serveur de la playlist refuse l'accès depuis un navigateur, renseigner un
 `server.js` sert l'app en HTTP et ajoute un proxy de flux : plus de blocage CORS ni http/https. L'app détecte le proxy automatiquement.
 **Ne pas exposer ce serveur sur Internet** (proxy ouvert) — réseau local uniquement.
 
+Node.js 18 ou plus récent, aucune dépendance à installer : `npm run serve` pour lancer, `npm test` pour les tests.
+
 ### Docker
 ```
 docker build -t iptv-app .
