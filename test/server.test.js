@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
 const net = require('net');
+const zlib = require('zlib');
 const server = require('../server.js');
 
 const listen = (s) => new Promise((r) => s.listen(0, '127.0.0.1', () => r('http://127.0.0.1:' + s.address().port)));
@@ -14,6 +15,11 @@ const origin = http.createServer((req, res) => {
   const p = req.url;
   if (p === '/hls') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end(HLS); }
   if (p === '/list.m3u') return res.end(LIST);
+  if (p === '/gz.m3u') {
+    const gz = /gzip/.test(req.headers['accept-encoding'] || '');
+    res.writeHead(200, gz ? { 'Content-Encoding': 'gzip' } : {});
+    return res.end(gz ? zlib.gzipSync(LIST) : LIST);
+  }
   if (p === '/redir') { res.writeHead(302, { Location: '/hls' }); return res.end(); }
   if (p === '/badredir') { res.writeHead(302, { Location: 'http://[' }); return res.end(); }
   if (p === '/range') { res.writeHead(206, { 'Content-Range': 'bytes 0-3/9' }); return res.end(req.headers.range); }
@@ -38,6 +44,12 @@ test('manifeste HLS sans extension ni bon type : reecrit, redirection comprise',
 });
 test('playlist de chaines renvoyee telle quelle', async () => {
   assert.equal(await (await fetch(px('/list.m3u'))).text(), LIST);
+});
+test('playlist (list=1) : transmise compressee', async () => {
+  const r = await fetch(app + '/proxy?list=1&url=' + encodeURIComponent(up + '/gz.m3u'));
+  assert.equal(r.headers.get('content-encoding'), 'gzip');
+  assert.equal(await r.text(), LIST);
+  assert.equal((await fetch(px('/gz.m3u'))).headers.get('content-encoding'), null);
 });
 test('Range et reponse vide', async () => {
   const r = await fetch(px('/range'), { headers: { Range: 'bytes=0-3' } });

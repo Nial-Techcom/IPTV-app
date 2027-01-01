@@ -25,7 +25,7 @@ function upstream(target, req, cb) {
     try {
       const url = new URL(href);
       if (url.protocol !== 'http:' && url.protocol !== 'https:') return finish(new Error('Protocole non supporte'));
-      const headers = { 'User-Agent': UA, Accept: '*/*', 'Accept-Encoding': 'identity' };
+      const headers = { 'User-Agent': UA, Accept: '*/*', 'Accept-Encoding': req.encoding || 'identity' };
       if (req.headers.range) headers.Range = req.headers.range;
       const lib = url.protocol === 'https:' ? https : http;
       const r = current = lib.request(url, { method: 'GET', headers, timeout: 20000 }, (res) => {
@@ -101,8 +101,11 @@ function rewrite(body, base) {
 // Playlist de chaines : renvoyee telle quelle. Manifeste HLS : tout passe par le proxy.
 const isHls = (body) => /^#EXT-X-(TARGETDURATION|STREAM-INF)/m.test(body);
 
-function proxy(req, res, target) {
-  const abort = upstream(target, req, (err, up, finalUrl) => {
+// list : playlist de chaines, souvent lourde. On la demande compressee (le navigateur
+// decompresse) et on la transmet au fur et a mesure, sans la reecrire.
+function proxy(req, res, target, list) {
+  const from = list ? { headers: {}, encoding: req.headers['accept-encoding'] } : req;
+  const abort = upstream(target, from, (err, up, finalUrl) => {
     if (err) {
       res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end('Erreur proxy : ' + err.message);
@@ -117,6 +120,7 @@ function proxy(req, res, target) {
       if (first) res.write(first);
       up.pipe(res);
     };
+    if (list) return stream();
     const manifest = (first) => {
       const chunks = [first];
       up.on('data', (c) => chunks.push(c));
@@ -167,7 +171,7 @@ const server = http.createServer((req, res) => {
   if (u.pathname === '/proxy') {
     const t = u.searchParams.get('url');
     if (!t) { res.writeHead(400); return res.end('url manquante'); }
-    return proxy(req, res, t);
+    return proxy(req, res, t, u.searchParams.has('list'));
   }
   const f = FILES[u.pathname];
   if (!f) { res.writeHead(404); return res.end('Introuvable'); }
